@@ -1,6 +1,6 @@
 import React, { Suspense, useState, useRef, useEffect } from 'react';
 import { Canvas } from '@react-three/fiber';
-import { OrbitControls, Environment, ContactShadows } from '@react-three/drei';
+import { CameraControls, Sparkles } from '@react-three/drei';
 import Character from './Character';
 import Environment from './Environment';
 import { LipSyncAnalyser } from './LipSyncAnalyser';
@@ -18,6 +18,10 @@ import {
 } from './CacheUtils';
 import { KokoroTTS } from "kokoro-js";
 import './App.css';
+
+// Single in-code backup version source — keep in sync with VERSION.md + client/package.json:version.
+// Full vite ?raw wiring deferred to shell pass (needs build check).
+const BACKUP_VERSION = "0.59.0";
 
 function App() {
   const [messages, setMessages] = useState([]);
@@ -48,6 +52,7 @@ function App() {
   const [lightColor, setLightColor] = useState('#ffffff');
   const [shadowMapResolution, setShadowMapResolution] = useState(1024);
   const [cameraFov, setCameraFov] = useState(45);
+  const [snapshotScale, setSnapshotScale] = useState(1); // Phase 72: 1x native, 2x upscaled PNG export
   const [showPerformanceHud, setShowPerformanceHud] = useState(false);
   const [fps, setFps] = useState(60);
 
@@ -70,6 +75,7 @@ function App() {
 
   // Drag-and-Drop and Toast State
   const [isDraggingFile, setIsDraggingFile] = useState(false);
+  const [dragFileCount, setDragFileCount] = useState(0);
   const [isIngestingAsset, setIsIngestingAsset] = useState(false);
   const [dropFlash, setDropFlash] = useState(false);
   const [dropShockwave, setDropShockwave] = useState(false);
@@ -162,21 +168,6 @@ function App() {
     showToast("✨ Touched companion: Succubus reacts happily!");
   };
 
-  const defaultSystemPrompt = `You are Succubus, a highly engaging, uncensored, and playful AI companion.
-You have a distinct personality: you are confident, slightly mischievous, deeply attentive, and highly expressive.
-Keep your responses relatively brief and conversational, as if we are speaking face-to-face.
-
-You must output your response as plain text. Do NOT use JSON formatting.
-Crucially, you must physically act out your responses. Embed actions and emotions using bracket tags like [animation:wave] or [emotion:joy] within your sentences.
-Always use these tags naturally to react to the user.
-Available animations: idle, wave, sitting, thinking.
-Available emotions: joy, angry, sorrow, fun, surprised.
-You are standing in a modern, neon-lit virtual room on a sleek stage.
-You can control the room lights using [lights:on] or [lights:off] tags.
-You can spawn visual particles using [effect:sparkle], [effect:fireflies], [effect:snow], [effect:stardust], and clear them with [effect:none].`;
-
-  const [systemPrompt, setSystemPrompt] = useState(defaultSystemPrompt);
-
   // Audio & TTS Engine configuration
   const [ttsProvider, setTtsProvider] = useState('native'); // 'native', 'elevenlabs', 'kokoro'
   const [ttsPitch, setTtsPitch] = useState(1.2);
@@ -220,10 +211,145 @@ The JSON object must have the following keys:
 
 Do not wrap the JSON in markdown code blocks, output only the JSON object.`
   );
-  const [openRouterKey, setOpenRouterKey] = useState('');
   const [errorMsg, setErrorMsg] = useState(null);
 
   const endOfMessagesRef = useRef(null);
+
+  // Voice/mic/lip-sync/camera refs and state (restored missing declarations)
+  const [kokoroTts, setKokoroTts] = useState(null);
+  const [isRecording, setIsRecording] = useState(false);
+  const [isTestingMic, setIsTestingMic] = useState(false);
+  const [micLevel, setMicLevel] = useState(0);
+  const [visemes, setVisemes] = useState({ a: 0, i: 0, u: 0 });
+  const analyserRef = useRef(null);
+  const ttsAudioRef = useRef(null);
+  const ttsObjectUrlRef = useRef(null);
+  const recognitionRef = useRef(null);
+  const micStreamRef = useRef(null);
+  const micAnalyserRef = useRef(null);
+  const cameraControlRef = useRef(null);
+
+  const stopTtsAudio = () => {
+    try {
+      if (ttsAudioRef.current) {
+        ttsAudioRef.current.pause();
+        ttsAudioRef.current.src = '';
+      }
+      if (ttsObjectUrlRef.current) {
+        URL.revokeObjectURL(ttsObjectUrlRef.current);
+        ttsObjectUrlRef.current = null;
+      }
+      if (analyserRef.current && analyserRef.current.audio) {
+        analyserRef.current = null;
+      }
+    } catch (err) {
+      console.warn('stopTtsAudio failed:', err);
+    }
+  };
+
+  const playTtsAudioBlob = async (blob) => {
+    stopTtsAudio();
+    const url = URL.createObjectURL(blob);
+    ttsObjectUrlRef.current = url;
+    const audio = new Audio(url);
+    ttsAudioRef.current = audio;
+    try {
+      analyserRef.current = new LipSyncAnalyser(audio);
+      analyserRef.current.resumeContext();
+    } catch (err) {
+      console.warn('LipSyncAnalyser wiring failed, using synthetic visemes:', err);
+      analyserRef.current = null;
+    }
+    audio.onplay = () => setIsSpeaking(true);
+    audio.onended = () => {
+      setIsSpeaking(false);
+      stopTtsAudio();
+    };
+    audio.onerror = () => {
+      console.warn('TTS audio playback failed; falling back to native.');
+      setIsSpeaking(false);
+      stopTtsAudio();
+    };
+    await audio.play();
+  };
+
+  const speakNative = (text) => {
+    if (!('speechSynthesis' in window)) return;
+    window.speechSynthesis.cancel();
+    const clean = String(text).replace(/\[.*?\]/g, '');
+    const utter = new SpeechSynthesisUtterance(clean);
+    utter.pitch = ttsPitch;
+    utter.rate = ttsRate;
+    const voices = window.speechSynthesis.getVoices ? window.speechSynthesis.getVoices() : [];
+    const match = voices.find((v) => v.name === ttsVoice);
+    if (match) utter.voice = match;
+    utter.onstart = () => setIsSpeaking(true);
+    utter.onend = () => setIsSpeaking(false);
+    utter.onerror = () => setIsSpeaking(false);
+    window.speechSynthesis.speak(utter);
+  };
+
+  const speakWithKokoro = async (text) => {
+    if (!kokoroTts) throw new Error('Kokoro model not loaded yet.');
+    const clean = String(text).replace(/\[.*?\]/g, '').slice(0, 1000);
+    const output = await kokoroTts.generate(clean, { voice: 'af_heart' });
+    const candidates = [output, output?.audio, output?.waveform, output?.samples];
+    let blob = null;
+    for (const candidate of candidates) {
+      try {
+        if (!candidate) continue;
+        if (candidate instanceof Blob) { blob = candidate; break; }
+        if (typeof candidate.toBlob === 'function') { blob = await candidate.toBlob(); break; }
+        if (typeof candidate.toWav === 'function') { blob = await candidate.toWav(); break; }
+      } catch { /* try next shape */ }
+    }
+    if (!blob) throw new Error('Unsupported Kokoro output shape.');
+    await playTtsAudioBlob(blob);
+  };
+
+  const speakWithElevenLabs = async (text) => {
+    if (!elevenLabsApiKey || !elevenLabsVoiceId) {
+      throw new Error('ElevenLabs key/voice ID missing.');
+    }
+    const clean = String(text).replace(/\[.*?\]/g, '').slice(0, 1000);
+    const response = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${elevenLabsVoiceId}`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'xi-api-key': elevenLabsApiKey,
+      },
+      body: JSON.stringify({
+        text: clean,
+        model_id: 'eleven_multilingual_v2',
+      }),
+    });
+    if (!response.ok) throw new Error(`ElevenLabs HTTP ${response.status}.`);
+    await playTtsAudioBlob(await response.blob());
+  };
+
+  const speak = (text) => {
+    try {
+      if (!text) return;
+      stopTtsAudio();
+      if (ttsProvider === 'kokoro') {
+        speakWithKokoro(text).catch((err) => {
+          console.warn(`speak: kokoro failed (${err?.message || err}); falling back to native.`);
+          speakNative(text);
+        });
+        return;
+      }
+      if (ttsProvider === 'elevenlabs') {
+        speakWithElevenLabs(text).catch((err) => {
+          console.warn(`speak: elevenlabs failed (${err?.message || err}); falling back to native.`);
+          speakNative(text);
+        });
+        return;
+      }
+      speakNative(text);
+    } catch (err) {
+      console.warn('speak failed:', err);
+    }
+  };
 
   // Procedural Web Audio Soundscape Synthesizer
   useEffect(() => {
@@ -465,11 +591,9 @@ Do not wrap the JSON in markdown code blocks, output only the JSON object.`
     initKokoro();
   }, []);
 
-  // Fetch settings from DB on mount
+  // Fetch settings from DB on mount (local-dev: no auth gate; StorageService no-ops without a token)
   useEffect(() => {
     const initSettings = async () => {
-      if (!isAuthenticated) return;
-
       const dbSettings = await StorageService.fetchSettings();
       if (dbSettings) {
         if (dbSettings.openRouterApiKey) setApiKey(dbSettings.openRouterApiKey);
@@ -529,46 +653,52 @@ Do not wrap the JSON in markdown code blocks, output only the JSON object.`
     }
   }, [manualEmotion]);
 
-  // Load voices for native browser speech synthesis
+  // Load voices for native browser speech synthesis (Chrome delivers them async)
   useEffect(() => {
+    if (!('speechSynthesis' in window)) return;
     const loadVoices = () => {
-      if (!('speechSynthesis' in window)) return;
       const voices = window.speechSynthesis.getVoices();
+      if (!voices.length) return;
       setAvailableVoices(voices);
-      if (!ttsVoice && voices.length > 0) {
+      setTtsVoice((prev) => {
+        if (prev) return prev;
         const femaleVoice = voices.find(v => v.name.includes('Female') || v.name.includes('Zira') || v.name.includes('Samantha') || v.name.includes('Google US English'));
-        setTtsVoice(femaleVoice ? femaleVoice.name : voices[0].name);
-      }
+        return femaleVoice ? femaleVoice.name : voices[0].name;
+      });
     };
 
     loadVoices();
-    if ('speechSynthesis' in window) {
-      window.speechSynthesis.cancel();
-      const utterance = new SpeechSynthesisUtterance(text);
+    window.speechSynthesis.onvoiceschanged = loadVoices;
+    return () => {
+      window.speechSynthesis.onvoiceschanged = null;
+    };
+  }, []);
 
-      const voices = window.speechSynthesis.getVoices();
-      const femaleVoice = voices.find(v => v.name.includes('Female') || v.name.includes('Zira') || v.name.includes('Samantha') || v.name.includes('Google US English'));
-      if (femaleVoice) utterance.voice = femaleVoice;
-
-      utterance.pitch = 1.2;
-      utterance.rate = 1.0;
-
-      utterance.onstart = () => setIsSpeaking(true);
-      utterance.onend = () => {
-        setIsSpeaking(false);
-        setCurrentAnimation('idle');
-      };
-
-      window.speechSynthesis.speak(utterance);
-    }
-  };
-
+  // Native speechSynthesis exposes no audio node, so FFT lip-sync is
+  // impossible on that path. Prefer a wired LipSyncAnalyser when one
+  // exists (future audio-element TTS), else synthesize mouth movement
+  // from speech time, and relax the mouth shut when silent.
   useEffect(() => {
     let animationFrame;
     const updateVisemes = () => {
-      if (isSpeaking && analyserRef.current) {
-        const data = analyserRef.current.update();
-        setVisemes(data);
+      if (isSpeaking) {
+        if (analyserRef.current) {
+          const data = analyserRef.current.update();
+          setVisemes(data);
+        } else {
+          const t = performance.now() / 1000;
+          setVisemes({
+            a: 0.35 + 0.35 * Math.abs(Math.sin(t * 7.3)),
+            i: 0.25 + 0.25 * Math.abs(Math.sin(t * 11.7 + 1.3)),
+            u: 0.20 + 0.20 * Math.abs(Math.sin(t * 5.1 + 2.1)),
+          });
+        }
+      } else {
+        setVisemes((prev) => (
+          prev.a === 0 && prev.i === 0 && prev.u === 0
+            ? prev
+            : { a: 0, i: 0, u: 0 }
+        ));
       }
       animationFrame = requestAnimationFrame(updateVisemes);
     };
@@ -664,6 +794,47 @@ Do not wrap the JSON in markdown code blocks, output only the JSON object.`
     }
   };
 
+  // Phase 72: Viewport screenshot / camera snapshot export with resolution scaling.
+  // Requires Canvas gl.preserveDrawingBuffer so toDataURL captures the frame.
+  const handleViewportSnapshot = () => {
+    try {
+      const canvas = document.querySelector('canvas');
+      if (!canvas) {
+        showToast("❌ Viewport canvas not ready for snapshot.");
+        return;
+      }
+      const sourceUrl = canvas.toDataURL('image/png');
+      if (snapshotScale === 1) {
+        const link = document.createElement('a');
+        link.download = `succubus-viewport-${Date.now()}.png`;
+        link.href = sourceUrl;
+        link.click();
+        showToast("📸 Viewport snapshot exported (1x).");
+        return;
+      }
+      const img = new Image();
+      img.onload = () => {
+        const exportCanvas = document.createElement('canvas');
+        exportCanvas.width = canvas.width * snapshotScale;
+        exportCanvas.height = canvas.height * snapshotScale;
+        const ctx = exportCanvas.getContext('2d');
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
+        ctx.drawImage(img, 0, 0, exportCanvas.width, exportCanvas.height);
+        const link = document.createElement('a');
+        link.download = `succubus-viewport-${snapshotScale}x-${Date.now()}.png`;
+        link.href = exportCanvas.toDataURL('image/png');
+        link.click();
+        showToast(`📸 Viewport snapshot exported (${snapshotScale}x).`);
+      };
+      img.onerror = () => showToast("❌ Snapshot export failed.");
+      img.src = sourceUrl;
+    } catch (err) {
+      console.error("Viewport snapshot error:", err);
+      showToast("❌ Snapshot export failed.");
+    }
+  };
+
   const processImageFile = (file) => {
     const reader = new FileReader();
     reader.onload = (event) => {
@@ -695,103 +866,99 @@ Do not wrap the JSON in markdown code blocks, output only the JSON object.`
 
   const handleFileDropRef = useRef(null);
 
-  // Viewport Drag-and-Drop Handler supporting multi-file prioritization
+  // Viewport Drag-and-Drop Handler: ingests EVERY dropped file in order
+  // (Phase 70 batch ingestion) — avatar, animation, environment, image.
   const handleFilesDrop = async (fileList) => {
     if (!fileList || fileList.length === 0) return;
     const files = Array.from(fileList);
 
-    // Prioritize VRM avatar, then FBX animation, then GLB environment, then image
-    const vrmFile = files.find(f => f.name.toLowerCase().endsWith('.vrm'));
-    const fbxFile = files.find(f => f.name.toLowerCase().endsWith('.fbx'));
-    const glbFile = files.find(f => f.name.toLowerCase().endsWith('.glb') || f.name.toLowerCase().endsWith('.gltf'));
-    const imgFile = files.find(f => f.type.startsWith('image/'));
+    for (const file of files) {
+      const fileName = file.name.toLowerCase();
 
-    const file = vrmFile || fbxFile || glbFile || imgFile || files[0];
-    const fileName = file.name.toLowerCase();
-
-    if (fileName.endsWith('.vrm')) {
-      setIsIngestingAsset(true);
-      const isValid = await validateVRMBinary(file);
-      if (!isValid) {
-        setIsIngestingAsset(false);
-        showToast("❌ Dropped file is not a valid glTF/VRM binary.");
-        return;
-      }
-
-      try {
-        const { url, meta } = await saveCustomAvatar(file);
-        setAvatarUrl(url);
-        setCustomAvatarMeta(meta);
-        setHasCustomAvatar(true);
-        setAvatarMode('custom');
-        triggerDropFlash();
-
-        // Celebratory stage effects and greeting
-        setCurrentAnimation('wave');
-        setEmotion({ name: 'joy', value: 1.0 });
-        setParticleEffect('sparkle');
-        setTimeout(() => {
-          setCurrentAnimation('idle');
-          setEmotion(null);
-          setParticleEffect('none');
-        }, 4000);
-
-        if (voiceDropReactions) {
-          speak("I love this avatar! It looks amazing on stage.");
-        }
-        showToast(`✨ Avatar "${meta.name}" materialized on stage!`);
-      } catch (err) {
-        console.error("Drop VRM error:", err);
-        showToast("❌ Failed to load VRM file.");
-      } finally {
-        setIsIngestingAsset(false);
-      }
-    } else if (fileName.endsWith('.fbx')) {
-      setIsIngestingAsset(true);
-      try {
-        const animName = file.name.replace(/\.[^/.]+$/, "").toLowerCase();
-        const animBlobUrl = URL.createObjectURL(file);
-        setCustomAnimationAsset({ url: animBlobUrl, name: animName });
-        setCurrentAnimation(animName);
-        triggerDropFlash();
-        if (voiceDropReactions) {
-          speak("Retargeting new skeletal animation!");
-        }
-        showToast(`💃 Custom animation "${file.name}" retargeted and playing!`);
-      } catch (err) {
-        console.error("Drop FBX error:", err);
-        showToast("❌ Failed to process FBX animation file.");
-      } finally {
-        setIsIngestingAsset(false);
-      }
-    } else if (fileName.endsWith('.glb') || fileName.endsWith('.gltf')) {
-      setIsIngestingAsset(true);
-      try {
-        const { url: envUrl, meta: envMeta } = await saveCustomEnvironment(file);
-        setEnvironmentFile(envUrl);
-        setCustomEnvMeta(envMeta);
-        setHasCustomEnv(true);
-        triggerDropFlash();
-
-        // Smooth camera showcase transition when switching environment
-        cameraControlRef.current?.setLookAt(1.2, 1.8, 3.2, 0, 1.0, 0, true);
-        if (voiceDropReactions) {
-          speak("Welcome to our new surroundings! Custom stage environment loaded.");
+      if (fileName.endsWith('.vrm')) {
+        setIsIngestingAsset(true);
+        const isValid = await validateVRMBinary(file);
+        if (!isValid) {
+          setIsIngestingAsset(false);
+          showToast("❌ Dropped file is not a valid glTF/VRM binary.");
+          continue;
         }
 
-        showToast(`🌐 Custom 3D environment "${envMeta.name}" saved to cache!`);
-      } catch (err) {
-        console.error("Drop GLB error:", err);
-        showToast("❌ Failed to load 3D environment model.");
-      } finally {
-        setIsIngestingAsset(false);
+        try {
+          const { url, meta } = await saveCustomAvatar(file);
+          setAvatarUrl(url);
+          setCustomAvatarMeta(meta);
+          setHasCustomAvatar(true);
+          setAvatarMode('custom');
+          triggerDropFlash();
+
+          // Celebratory stage effects and greeting
+          setCurrentAnimation('wave');
+          setEmotion({ name: 'joy', value: 1.0 });
+          setParticleEffect('sparkle');
+          setTimeout(() => {
+            setCurrentAnimation('idle');
+            setEmotion(null);
+            setParticleEffect('none');
+          }, 4000);
+
+          if (voiceDropReactions) {
+            speak("I love this avatar! It looks amazing on stage.");
+          }
+          showToast(`✨ Avatar "${meta.name}" materialized on stage!`);
+        } catch (err) {
+          console.error("Drop VRM error:", err);
+          showToast("❌ Failed to load VRM file.");
+        } finally {
+          setIsIngestingAsset(false);
+        }
+      } else if (fileName.endsWith('.fbx')) {
+        setIsIngestingAsset(true);
+        try {
+          const animName = file.name.replace(/\.[^/.]+$/, "").toLowerCase();
+          const animBlobUrl = URL.createObjectURL(file);
+          setCustomAnimationAsset({ url: animBlobUrl, name: animName });
+          setCurrentAnimation(animName);
+          triggerDropFlash();
+          if (voiceDropReactions) {
+            speak("Retargeting new skeletal animation!");
+          }
+          showToast(`💃 Custom animation "${file.name}" retargeted and playing!`);
+        } catch (err) {
+          console.error("Drop FBX error:", err);
+          showToast("❌ Failed to process FBX animation file.");
+        } finally {
+          setIsIngestingAsset(false);
+        }
+      } else if (fileName.endsWith('.glb') || fileName.endsWith('.gltf')) {
+        setIsIngestingAsset(true);
+        try {
+          const { url: envUrl, meta: envMeta } = await saveCustomEnvironment(file);
+          setEnvironmentFile(envUrl);
+          setCustomEnvMeta(envMeta);
+          setHasCustomEnv(true);
+          triggerDropFlash();
+
+          // Smooth camera showcase transition when switching environment
+          cameraControlRef.current?.setLookAt(1.2, 1.8, 3.2, 0, 1.0, 0, true);
+          if (voiceDropReactions) {
+            speak("Welcome to our new surroundings! Custom stage environment loaded.");
+          }
+
+          showToast(`🌐 Custom 3D environment "${envMeta.name}" saved to cache!`);
+        } catch (err) {
+          console.error("Drop GLB error:", err);
+          showToast("❌ Failed to load 3D environment model.");
+        } finally {
+          setIsIngestingAsset(false);
+        }
+      } else if (file.type.startsWith('image/')) {
+        processImageFile(file);
+      } else {
+        playInteractionChime(220, 0.25);
+        showToast("⚠️ Unsupported format. Drop a .vrm avatar, .fbx animation, .glb environment, or image file.");
       }
-    } else if (file.type.startsWith('image/')) {
-      processImageFile(file);
-    } else {
-      playInteractionChime(220, 0.25);
-      showToast("⚠️ Unsupported format. Drop a .vrm avatar, .fbx animation, .glb environment, or image file.");
-    }
+    } // end per-file batch loop
   };
 
   useEffect(() => {
@@ -806,6 +973,7 @@ Do not wrap the JSON in markdown code blocks, output only the JSON object.`
 
       if (e.dataTransfer?.items && e.dataTransfer.items.length > 0) {
         setIsDraggingFile(true);
+        setDragFileCount(e.dataTransfer.items.length);
 
         // Detect contextual drag item type
         const item = e.dataTransfer.items[0];
@@ -832,6 +1000,7 @@ Do not wrap the JSON in markdown code blocks, output only the JSON object.`
       if (dragCounterRef.current <= 0) {
         dragCounterRef.current = 0;
         setIsDraggingFile(false);
+        setDragFileCount(0);
       }
     };
 
@@ -852,6 +1021,7 @@ Do not wrap the JSON in markdown code blocks, output only the JSON object.`
       e.stopPropagation();
       dragCounterRef.current = 0;
       setIsDraggingFile(false);
+      setDragFileCount(0);
 
       if (e.dataTransfer?.files && e.dataTransfer.files.length > 0) {
         handleFileDropRef.current?.(e.dataTransfer.files);
@@ -871,18 +1041,43 @@ Do not wrap the JSON in markdown code blocks, output only the JSON object.`
     };
   }, []);
 
+  // Local-dev session switch: no auth backend in this tree (server is a
+  // two-endpoint chat proxy), so this only clears local session state.
+  const handleLogout = () => {
+    setActiveUser('');
+    setLoginUsername('');
+    setIsAuthenticated(false);
+    showToast("👋 Switched user (local session cleared).");
+  };
+
   const handleSaveSettings = () => {
     localStorage.setItem('system_prompt', systemPrompt);
-    localStorage.setItem('openrouter_key', openRouterKey);
+    localStorage.setItem('openrouter_key', apiKey);
     setSettingsOpen(false);
   };
 
   const handleSend = async () => {
-    if (!input.trim()) return;
+    if (!input.trim() && !attachedImage) return;
     setErrorMsg(null);
-    const newMessages = [...messages, { role: 'user', content: input }];
+    const displayText = input.trim() ? input : 'What do you see in this picture?';
+    const newMessages = [...messages, { role: 'user', content: displayText }];
     setMessages(newMessages);
     setInput('');
+
+    // Forward the attached image (if any) as OpenAI-style array content.
+    // The stored message keeps plain text so the chat list still renders.
+    const apiMessages = newMessages.map(m => ({ role: m.role, content: m.content }));
+    if (attachedImage) {
+      apiMessages[apiMessages.length - 1] = {
+        role: 'user',
+        content: [
+          { type: 'text', text: displayText },
+          { type: 'image_url', image_url: { url: attachedImage } }
+        ]
+      };
+    }
+    setAttachedImage(null);
+    setAttachedImageMeta(null);
 
     localStorage.setItem('chat_history', JSON.stringify(newMessages));
 
@@ -891,10 +1086,10 @@ Do not wrap the JSON in markdown code blocks, output only the JSON object.`
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          userMessages: newMessages.map(m => ({ role: m.role, content: m.content })),
+          userMessages: apiMessages,
           characterSystemPrompt: systemPrompt,
           // In a real app we'd pass this to the backend safely, or use client-side fetching
-          apiKey: openRouterKey
+          apiKey
         })
       });
 
@@ -950,12 +1145,6 @@ Do not wrap the JSON in markdown code blocks, output only the JSON object.`
     endOfMessagesRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages]);
 
-  useEffect(() => {
-    window.speechSynthesis.onvoiceschanged = () => {
-      window.speechSynthesis.getVoices();
-    };
-  }, []);
-
   return (
     <div style={{ width: '100vw', height: '100vh', position: 'relative', background: '#222', overflow: 'hidden' }}>
 
@@ -974,6 +1163,9 @@ Do not wrap the JSON in markdown code blocks, output only the JSON object.`
       {isDraggingFile && (
         <div className="drop-overlay">
           <div className="drop-overlay-box">
+            {dragFileCount > 1 && (
+              <div className="drop-overlay-batch-badge">📂 Batch Ingest: {dragFileCount} Items Detected</div>
+            )}
             <div className="drop-overlay-icon">{dropContextCue.icon}</div>
             <h2 className="drop-overlay-title">{dropContextCue.title}</h2>
             <p className="drop-overlay-desc">{dropContextCue.desc}</p>
@@ -1018,6 +1210,16 @@ Do not wrap the JSON in markdown code blocks, output only the JSON object.`
           </div>
         )}
       </div>
+
+      {/* Phase 72: In-viewport camera snapshot / screenshot export */}
+      <button
+        className="viewport-snapshot-badge"
+        onClick={handleViewportSnapshot}
+        title={`Export viewport PNG (${snapshotScale}x)`}
+      >
+        <span className="viewport-snapshot-icon">📸</span>
+        <span className="viewport-snapshot-label">Snapshot {snapshotScale}x</span>
+      </button>
 
       {/* VRM Avatar Metadata Inspector Modal */}
       {showAvatarInspector && (
@@ -1079,8 +1281,8 @@ Do not wrap the JSON in markdown code blocks, output only the JSON object.`
           </label>
           <input
             type="password"
-            value={openRouterKey}
-            onChange={e => setOpenRouterKey(e.target.value)}
+            value={apiKey}
+            onChange={e => setApiKey(e.target.value)}
             placeholder="sk-or-v1-..."
           />
         </div>
@@ -1210,7 +1412,7 @@ Do not wrap the JSON in markdown code blocks, output only the JSON object.`
             <label className="dashboard-label">
               System Prompt
               <div className="tooltip-container">?
-                <span className="tooltip-text">Defines the AI's core persona, conversation style, and autonomous reaction tags (e.g. [animation:wave], [emotion:joy]).</span>
+                <span className="tooltip-text">Defines the AI's core persona and reply contract: the model must answer with a JSON object holding text, animation, and emotion keys.</span>
               </div>
             </label>
             <textarea
@@ -1661,6 +1863,32 @@ Do not wrap the JSON in markdown code blocks, output only the JSON object.`
 
           <div className="dashboard-section">
             <label className="dashboard-label">
+              Viewport Snapshot Export
+              <div className="tooltip-container">?
+                <span className="tooltip-text">Phase 72: captures the WebGL canvas to PNG. 1x is native resolution, 2x upscales the export.</span>
+              </div>
+            </label>
+            <div className="button-grid">
+              <button
+                className={`chip-button ${snapshotScale === 1 ? 'active' : ''}`}
+                onClick={() => setSnapshotScale(1)}
+              >
+                1x Native
+              </button>
+              <button
+                className={`chip-button ${snapshotScale === 2 ? 'active' : ''}`}
+                onClick={() => setSnapshotScale(2)}
+              >
+                2x Upscaled
+              </button>
+              <button className="chip-button" onClick={handleViewportSnapshot}>
+                📸 Export PNG
+              </button>
+            </div>
+          </div>
+
+          <div className="dashboard-section">
+            <label className="dashboard-label">
               3D Environment Asset
               <div className="tooltip-container">?
                 <span className="tooltip-text">Switch active GLB virtual stage model, cached automatically in IndexedDB.</span>
@@ -1877,7 +2105,7 @@ Do not wrap the JSON in markdown code blocks, output only the JSON object.`
                 style={{ flex: 1 }}
                 onClick={() => {
                   const backup = {
-                    version: "0.21.0",
+                    version: BACKUP_VERSION,
                     exportedAt: new Date().toISOString(),
                     user: activeUser,
                     settings: {
@@ -1984,7 +2212,7 @@ Do not wrap the JSON in markdown code blocks, output only the JSON object.`
       </div>
 
       {/* 3D Canvas Viewport */}
-      <Canvas shadows camera={{ position: [0, 1.3, 2.6], fov: cameraFov }}>
+      <Canvas shadows gl={{ preserveDrawingBuffer: true }} camera={{ position: [0, 1.3, 2.6], fov: cameraFov }}>
         <ambientLight intensity={(lightsOn ? 0.45 : 0.05) * ambientLightScale} />
         <directionalLight
           castShadow
@@ -2094,9 +2322,11 @@ Do not wrap the JSON in markdown code blocks, output only the JSON object.`
             onFpsUpdate={setFps}
             onAvatarPointerDown={handleAvatarTouch}
           />
-          <EffectComposer>
-            <Bloom intensity={bloomIntensity * 0.4} luminanceThreshold={0.92} luminanceSmoothing={0.05} />
-          </EffectComposer>
+          {/* Bloom pass disabled: `@react-three/postprocessing` is not in
+              client/package.json, so EffectComposer/Bloom cannot be imported
+              without adding a dependency (no shell this cycle to install it).
+              Restore the pass after adding the dependency. The
+              `bloomIntensity` slider is kept so the setting persists. */}
         </Suspense>
 
         <CameraControls
@@ -2127,38 +2357,6 @@ Do not wrap the JSON in markdown code blocks, output only the JSON object.`
         color: 'white',
         fontFamily: 'system-ui, -apple-system, sans-serif'
       }}>
-
-            return (
-              <div key={idx} style={{
-                alignSelf: msg.role === 'user' ? 'flex-end' : 'flex-start',
-                background: msg.role === 'user' ? 'linear-gradient(135deg, #007bff, #0056b3)' : 'linear-gradient(135deg, #444, #333)',
-                padding: '10px 14px',
-                borderRadius: '20px',
-                borderBottomRightRadius: msg.role === 'user' ? '4px' : '20px',
-                borderBottomLeftRadius: msg.role === 'user' ? '20px' : '4px',
-                maxWidth: '80%',
-                boxShadow: '0 2px 5px rgba(0,0,0,0.2)',
-                lineHeight: '1.4'
-              }}>
-                {imgPart && (
-                  <img
-                    src={imgPart}
-                    alt="attachment"
-                    style={{
-                      maxWidth: '100%',
-                      maxHeight: '160px',
-                      borderRadius: '8px',
-                      marginBottom: textPart ? '8px' : '0',
-                      display: 'block'
-                    }}
-                  />
-                )}
-                {textPart}
-              </div>
-            );
-          })}
-          <div ref={endOfMessagesRef} />
-        </div>
 
         {/* Attached image preview */}
         {attachedImage && (
@@ -2225,6 +2423,27 @@ Do not wrap the JSON in markdown code blocks, output only the JSON object.`
         </div>
 
         <div style={{ display: 'flex', gap: '12px', alignItems: 'center' }}>
+          <input
+            type="file"
+            ref={fileInputRef}
+            accept="image/*"
+            style={{ display: 'none' }}
+            onChange={handleImageSelect}
+          />
+          <button
+            className="action-icon-button"
+            onClick={() => fileInputRef.current?.click()}
+            title="Attach image for AI vision"
+          >
+            📎
+          </button>
+          <button
+            className="mic-button"
+            onClick={handleMicToggle}
+            title={isRecording ? "Stop voice input" : "Speak instead of typing"}
+          >
+            {isRecording ? '🔴' : '🎤'}
+          </button>
           <input
             type="text"
             value={input}

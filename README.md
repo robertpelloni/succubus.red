@@ -6,7 +6,7 @@ interactive viewport controls. The character persona is defined by a
 system prompt sent from the client; the model is reached through
 OpenRouter.
 
-**Version:** 0.36.0
+**Version:** 0.59.0
 
 ## What's in it
 
@@ -17,11 +17,12 @@ OpenRouter.
   and audio-activity waveforms, attentive gaze tracking, avatar hover
   affordances, and touch reactions; Mixamo-to-VRM retargeting
   (`MixamoVRMRetargeting.js`).
-- **Server** (`server/`, Express, ~1.7 KB) — two endpoints:
+- **Server** (`server/`, Express) — two endpoints:
   `/api/health` (uptime/database status) and `/api/chat` (streams a
-  chat completion from OpenRouter, model `Gryphe/Mythalion-13b` by
-  default, using the client-supplied system prompt and API key or the
-  `OPENROUTER_API_KEY` env var).
+  chat completion from OpenRouter, model `OPENROUTER_CHAT_MODEL` env
+  or `meta-llama/llama-3.2-11b-vision-instruct` fallback with
+  vision-array routing, using the client-supplied system prompt and
+  API key or the `OPENROUTER_API_KEY` env var).
 - **Verification scripts** (`verify_*.py`) — Playwright-style checks
   for the viewport features (camera, mic, FFT, look-at, sliding
   window, drag-and-drop), with reference screenshots committed
@@ -41,7 +42,7 @@ client.
 ## Status
 
 Active development through November 2026 (last commit 2026-11-07;
-recent releases v0.30–v0.36 are viewport/avatar interaction features).
+recent releases v0.30–v0.59 are viewport/avatar interaction features).
 A working prototype: the avatar viewer and chat proxy are real, but
 there is no deployed site documented in this repo, no user accounts,
 and the server is a minimal two-endpoint proxy — not a production

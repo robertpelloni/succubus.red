@@ -9,19 +9,14 @@ app.use(cors());
 app.use(express.json());
 
 // System Health & Diagnostics Endpoint
+// Local-dev reality: this tree has no DB layer (no prisma client import,
+// no User/UserSettings wiring). Report proxy health truthfully instead of
+// a perpetual 503 via an undeclared `prisma` reference.
 app.get('/api/health', async (req, res) => {
-  let dbHealthy = false;
-  try {
-    await prisma.$queryRaw`SELECT 1`;
-    dbHealthy = true;
-  } catch {
-    dbHealthy = false;
-  }
-
-  res.status(dbHealthy ? 200 : 503).json({
-    status: dbHealthy ? 'healthy' : 'degraded',
+  res.status(200).json({
+    status: 'healthy',
     uptime: Math.round(process.uptime()),
-    database: dbHealthy ? 'connected' : 'disconnected',
+    database: 'none (local-dev chat proxy)',
     memoryUsage: process.memoryUsage(),
     timestamp: new Date().toISOString()
   });
@@ -29,6 +24,26 @@ app.get('/api/health', async (req, res) => {
 
 app.post("/api/chat", async (req, res) => {
   const { userMessages, characterSystemPrompt, apiKey } = req.body;
+
+  // Validate chat payload before spending an upstream call.
+  // Accepts plain string content and OpenAI-style array content
+  // (text + image_url parts for vision) per message.
+  if (!Array.isArray(userMessages) || userMessages.length === 0) {
+    return res.status(400).json({ error: "userMessages must be a non-empty array." });
+  }
+  for (const m of userMessages) {
+    if (!m || typeof m !== 'object' || typeof m.role !== 'string') {
+      return res.status(400).json({ error: "Each message must be an object with a string role." });
+    }
+    const c = m.content;
+    const ok = typeof c === 'string' || Array.isArray(c);
+    if (!ok) {
+      return res.status(400).json({ error: "Each message content must be a string or an array of content parts." });
+    }
+  }
+  if (characterSystemPrompt !== undefined && typeof characterSystemPrompt !== 'string') {
+    return res.status(400).json({ error: "characterSystemPrompt must be a string when provided." });
+  }
 
   try {
     // Determine API Key
@@ -40,8 +55,14 @@ app.post("/api/chat", async (req, res) => {
       apiKey: resolvedApiKey,
     });
 
+    // Default model is env-overridable; falls back to the vision-capable Llama ID
+    // already documented in MEMORY.md for multimodal chat (no hardcoded dead ID).
+    const textModel = process.env.OPENROUTER_CHAT_MODEL || "meta-llama/llama-3.2-11b-vision-instruct";
+    const wantsVision = userMessages.some((m) => Array.isArray(m.content));
+    const model = wantsVision ? "meta-llama/llama-3.2-11b-vision-instruct" : textModel;
+
     const response = await openai.chat.completions.create({
-      model: "Gryphe/Mythalion-13b",
+      model,
       messages: [
         { role: "system", content: characterSystemPrompt },
         ...userMessages
@@ -62,6 +83,14 @@ app.post("/api/chat", async (req, res) => {
   }
 });
 
-app.listen(port, () => {
-  console.log(`Server listening on port ${port}`);
-});
+// Export for supertest (`server/test.js` imports { app, server }).
+// Only auto-listen when run directly, so imports don't bind the port.
+export { app };
+export let server = null;
+// Entry-point check: argv[1] is the launched file (Windows backslashes
+// normalized); import.meta.url always ends with this file's path.
+if (process.argv[1]?.replace(/\\/g, '/').endsWith('server/index.js')) {
+  server = app.listen(port, () => {
+    console.log(`Server listening on port ${port}`);
+  });
+}

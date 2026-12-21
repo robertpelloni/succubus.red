@@ -1,5 +1,20 @@
 # Changelog
 
+## [Unreleased] - Phase 72: Viewport Screenshot & Camera Snapshot Tool
+### Fixed
+- Removed dead `openrouter_key_legacy` localStorage write in `client/src/App.jsx` (`handleSaveSettings` now persists single `openrouter_key`); nothing in tree read the legacy key. Settings round-trip still needs a live browser check.
+- Status note (2026-12-21, shell down): Phase 72 snapshot path is code-complete by reading but runtime-UNVERIFIED — no `vite build`, lint, server tests, or browser snapshot check ran this pass.
+- Verification 2026-12-21 read-only [re-verified current lines]: batch badge [verified-code-present `App.jsx:1162-1163`/`App.css:467-478`, `dragFileCount :74/:972/:999/:1020`, loop `for :871`, `continue :880`]; `ingestedAssets` zero hits in `client/src` [verified-absent-code, docs-only]; `openrouter_key_legacy` zero hits in `client/src` [verified-removed-code, docs-only]; snapshot path [verified-code-present `snapshotScale :51`, `handleViewportSnapshot :795-832`, badge `:1211-1218`, chips `:1862-1880`, `preserveDrawingBuffer :2211`]; server env-model [verified-code-present `index.js:60-62`, no `Gryphe` in code] + 404-contract suite [verified-code-present `test.js:38-74`] + mocha manifest [verified-code-present `package.json:7-23`]. Runtime UNKNOWN; Edge CDP + Muse.ai BLOCKED (shell down, P0).
+- P0 fixes 2026-12-21 file-tools-only [code-edited, runtime UNKNOWN]: `server/index.js` drops dead `Gryphe/Mythalion-13b` for `OPENROUTER_CHAT_MODEL` env / Llama-3.2-11b-vision fallback with vision-array routing; `server/test.js` asserts 404 contract on tts/auth/settings instead of failing. Needs shell: mocha + live chat before close. No version bump.
+- Test-leg gap 2026-12-21 [superseded by repair below; was verified-code-present at the time]: `server/package.json` `scripts.test` was hardwired to `exit 1` with no mocha/chai/supertest deps. Repaired file-tools-only to `mocha test.js` + devDeps (see next line); suite run still blocked on shell restore. No version bump.
+- Batch-ingest correction 2026-12-21 file-tools-only [docs-corrected, runtime UNKNOWN]: code reality is a per-file drop loop (`App.jsx:867-958`, `for :871`) plus a `dragFileCount :74` count badge (`App.jsx:1162-1163`, shows when >1 file) — there is NO persistent `ingestedAssets` queue array in `client/src` [verified-absent-code, zero hits; the name lives only in docs/reports]. Prior 0.58.0/0.59.0 wording about array population/queue persistence overstated [reported, superseded here]; corrected here to count-only batch UX. Queue persistence stays an owner call (proposed). Needs shell: oxlint + vite build + browser drag check.
+- Test-leg repair 2026-12-21 file-tools-only [code-edited, runtime UNKNOWN]: `server/package.json` `scripts.test` is now `mocha test.js` with mocha/chai/supertest devDeps (standard semver ranges; no pinned versions on record). Needs shell: `npm install` + `npm test` before close. No version bump.
+### Added
+- Viewport PNG snapshot export (`handleViewportSnapshot` in `client/src/App.jsx`): 1x native `canvas.toDataURL` download plus 2x upscaled export via offscreen canvas with high-quality smoothing.
+- In-viewport snapshot badge (`.viewport-snapshot-badge`, `Snapshot {snapshotScale}x`) and Companion Studio "Viewport Snapshot Export" section (1x Native / 2x Upscaled chips + Export PNG) wired to `snapshotScale` state.
+- WebGL canvas capture readiness: `Canvas gl={{ preserveDrawingBuffer: true }}` so `toDataURL` captures the frame.
+- Matches `ROADMAP.md` / `TODO.md` Phase 72 (marked done); version bump left for owner call.
+
 ## [0.59.0] - 3D Stage Landing Guidance Beacon & Rising Harmonic Audio Materialization
 ### Added
 - **Vertical 3D Holographic Guidance Beacon Ray**: Extended `HolographicLandingReticle` in `client/src/App.jsx` with an illuminated rotating light pillar beacon cylinder (`cylinderGeometry args={[0.08, 0.45, 4.0, 32, 1, true]}`) descending vertically onto the 3D stage landing zone with zone-responsive color and opacity.

@@ -51,7 +51,9 @@ export const StorageService = {
   },
 
   // Fetch initial state from database
+  // Local-dev contract: no auth token on record, settings stay local (App localStorage + backup JSON).
   fetchSettings: async () => {
+    if (!currentToken) return null;
     try {
       const response = await fetchWithRefresh(`${API_BASE_URL}/api/settings`);
       if (!response || !response.ok) {
@@ -65,7 +67,9 @@ export const StorageService = {
   },
 
   // Update backend database
+  // Local-dev contract: no settings backend in this tree (404 by server contract); no-op without a token.
   saveSettings: async (settingsData) => {
+    if (!currentToken) return;
     try {
       const response = await fetchWithRefresh(`${API_BASE_URL}/api/settings`, {
         method: 'POST',

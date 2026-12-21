@@ -5,6 +5,7 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { FBXLoader } from 'three/addons/loaders/FBXLoader.js';
 import * as THREE from 'three';
 import { loadMixamoAnimation } from './MixamoVRMRetargeting';
+import { fetchAndCache } from './CacheUtils';
 
 export default function Character({
   url = '/avatar.vrm',
@@ -29,6 +30,9 @@ export default function Character({
   const activeMixerRef = useRef(null);
   const [mixer, setMixer] = useState(null);
   const [actions, setActions] = useState({});
+  const lookAtTargetRef = useRef(null);
+  if (!lookAtTargetRef.current) lookAtTargetRef.current = new THREE.Object3D();
+  const initialAnimationRef = useRef('idle');
 
   useEffect(() => {
     let isCancelled = false;
@@ -39,19 +43,18 @@ export default function Character({
       group.current.position.y = landingOffsetYRef.current;
     }
 
+    const loader = new GLTFLoader();
+    loader.register(new VRMLoaderPlugin());
+
     loader.load(
-      '/avatar.vrm',
+      url,
       (gltf) => {
+        if (isCancelled) return;
         const loadedVrm = gltf.userData.vrm;
         VRMUtils.removeUnnecessaryJoints(gltf.scene);
 
         // Turn character to face camera
         loadedVrm.scene.rotation.y = 0;
-
-        setVrm(loadedVrm);
-
-        const newMixer = new THREE.AnimationMixer(loadedVrm.scene);
-        setMixer(newMixer);
 
             // Compute bounding box to align feet flush with stage floor
             const bbox = new THREE.Box3().setFromObject(loadedVrm.scene);
@@ -85,6 +88,7 @@ export default function Character({
             const loadAnim = async (url, name) => {
               try {
                 const cachedUrl = await fetchAndCache(url);
+                if (isCancelled) return;
                 const fbxLoader = new FBXLoader();
                 const animGltf = await fbxLoader.loadAsync(cachedUrl);
 
@@ -101,10 +105,6 @@ export default function Character({
                 console.error(`Error loading animation ${name}:`, error);
               }
             }
-          } catch (error) {
-            console.error('Error loading animation:', error);
-          }
-        };
 
             loadAnim('/Idle.fbx', 'idle');
             loadAnim('/Wave.fbx', 'wave');
@@ -114,12 +114,6 @@ export default function Character({
           (progress) => console.log('Loading model...', 100.0 * (progress.loaded / progress.total), '%'),
           (error) => console.error('Failed to parse VRM:', error)
         );
-      } catch (err) {
-        console.error('Failed to load assets via cache:', err);
-      }
-    };
-
-    loadAssets();
 
     return () => {
       isCancelled = true;
@@ -196,6 +190,23 @@ export default function Character({
     }
   }, [currentAnimation, actions, vrm, crossfadeDuration]);
 
+  // Apply dashboard spring-bone tuning to live VRM joints without resetting animation.
+  useEffect(() => {
+    const joints = vrm?.springBoneManager?.joints;
+    if (!vrm || !Array.isArray(joints)) return;
+    for (const joint of joints) {
+      try {
+        if (joint == null || typeof joint !== 'object') continue;
+        if ('stiffness' in joint) joint.stiffness = springBoneStiffness;
+        if ('dragForce' in joint) joint.dragForce = springBoneDragForce;
+        if (joint.settings && typeof joint.settings === 'object') {
+          if ('stiffness' in joint.settings) joint.settings.stiffness = springBoneStiffness;
+          if ('dragForce' in joint.settings) joint.settings.dragForce = springBoneDragForce;
+        }
+      } catch { /* keep animation running when a joint rejects tuning */ }
+    }
+  }, [vrm, springBoneStiffness, springBoneDragForce]);
+
   useFrame((state, delta) => {
     // Rolling FPS calculation
     fpsFrameCountRef.current += 1;
@@ -235,11 +246,22 @@ export default function Character({
 
       if (vrm.expressionManager) {
         if (isSpeaking) {
-          const t = state.clock.elapsedTime * 15;
-          const mouthOpen = (Math.sin(t) + 1) / 2;
-          vrm.expressionManager.setValue('aa', mouthOpen * 0.8);
+          if (visemes && typeof visemes === 'object') {
+            const a = Math.max(0, Math.min(1, Number(visemes.a) || 0));
+            const i = Math.max(0, Math.min(1, Number(visemes.i) || 0));
+            const u = Math.max(0, Math.min(1, Number(visemes.u) || 0));
+            vrm.expressionManager.setValue('aa', Math.max(0, Math.min(1, a * 0.9 + Math.max(i, u) * 0.4)));
+            try { vrm.expressionManager.setValue('ih', i * 0.8); } catch {}
+            try { vrm.expressionManager.setValue('ou', u * 0.8); } catch {}
+          } else {
+            const t = state.clock.elapsedTime * 15;
+            const mouthOpen = (Math.sin(t) + 1) / 2;
+            vrm.expressionManager.setValue('aa', mouthOpen * 0.8);
+          }
         } else {
           vrm.expressionManager.setValue('aa', 0);
+          try { vrm.expressionManager.setValue('ih', 0); } catch {}
+          try { vrm.expressionManager.setValue('ou', 0); } catch {}
         }
 
         // Handle emotions
