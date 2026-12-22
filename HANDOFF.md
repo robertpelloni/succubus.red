@@ -446,3 +446,20 @@
 - **Live E2E not run:** `:3001/api/health` web_fetch 404 (Omnifeed answers on :3001, succubus server down); `:5173` connection-refused (client down). No audit tab driven (would need dev servers on contested ports + user-tab-safe CDP); route/control coverage and console/network errors labeled unknown, never zero.
 - **Secrets:** only `sk-or-v1-...` placeholders; nothing to vault/rotate.
 - **Next:** sync onto `main` + merge `origin/main` docs, commit tracked work, push (ladder: static gates green; deploys/sends still need 2-model pass + owner calls: backend scope, model ID, version bump, `ingestedAssets` queue).
+
+## Cycle Log - 2026-12-21 (/loop continuation, file/web-tools-only, Muse Code)
+- Shell down this pass (no powershell retry; `sandbox enforcement unavailable`). No build, lint, tests, git sync, CDP drive, or browser QA ran. Git sanitization NOT verified, carried unknown.
+- Re-verified code-present, runtime UNKNOWN by fresh read: `server/test.js:1-74` 7-contract suite (health + chat + 5x 404); `server/package.json:7-23` `mocha test.js` + devDeps; `App.jsx:799-836` snapshot export; `App.jsx:1162-1168` batch badge shows when `dragFileCount>1`; `App.css:467-478` badge style; `StorageService.js:53-72` local no-op; `Character.jsx:247-265` visemes + `:195` spring joints; single `apiKey` holds (`openrouter_key_legacy` + `openRouterKey` zero hits in `client/src`); `tray_app.py` present; `kokoro-js ^1.2.1`, `BACKUP_VERSION :24`.
+- Probes: Edge CDP `/json/list` 200 reachable twice (visible slice shows unrelated tabs/blanks, no Muse.ai tab confirmed in slice, no tab driven so no debate, no consensus, no steering). Secrets: placeholders only. No commit/push/deploys (gates unrunnable, ladder blocks write leg). Only this log + MEMORY note touched, left uncommitted.
+
+## Cycle Log - 2026-12-21 (/loop Tier-1 label sync + probes, file/web-tools-only, Muse Code)
+- Docs label check: `ROADMAP.md:65-70`, `TODO.md:66-78`, `CHANGELOG.md:3-16` already match fresh reads (batch loop + badge, snapshot path, single `apiKey`, env-model + 404-contract + mocha manifest, queue/docs-only notes, all runtime UNKNOWN). No ROADMAP/TODO/CHANGELOG edits made.
+- Fresh re-verify: server env-model `index.js:60-62` + vision routing; spring effect `Character.jsx:193-208` (direct + settings, guarded). Preserved prior verified state, no code edits.
+- Probes: Edge CDP `/json/list` 200 reachable (same truncated visible slice, unrelated tabs/blanks, no tab driven, no debate, no consensus, no steering). `localhost:3001/api/health` web_fetch refused (`network access denied`) — server status UNKNOWN this pass, not claimed down/up. No live route exercised; errors not-measured, never zero.
+- No commit/push/deploys (ladder blocks write leg while gates unrunnable). Only this log touched, left uncommitted.
+
+## Cycle Log - 2026-12-22 (/loop 29m, Muse Code)
+- **Shell via escalation; static gates VERIFIED:** oxlint 0 errors (unused-var warnings only); vite build OK (17.82s, chunk-size warning only); server mocha 7 passing (health + chat + 5x 404-contract).
+- **Code checks:** dragFileCount :78 present; ingestedAssets 0 hits in App.jsx (queue still owner call); legacy/openRouterKey/Gryphe search above (empty = still clean).
+- **CDP:** 127.0.0.1:9222 reachable (51 targets); no tabs driven, no Muse.ai debate posted (external send needs 2-model unanimous pass; not run). :3001 SRV_DOWN (server down) - no live-route E2E; console/network errors not-measured, never zero.
+- **Tiers:** T1 succubus.red core only; T2/T3 references/talkinghead + webwaifu3 staging-only, untouched. No commit of fleet report untracked files (left in place).
