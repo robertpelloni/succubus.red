@@ -44,7 +44,7 @@ export default function Character({
     }
 
     const loader = new GLTFLoader();
-    loader.register(new VRMLoaderPlugin());
+    loader.register((parser) => new VRMLoaderPlugin(parser));
 
     loader.load(
       url,
