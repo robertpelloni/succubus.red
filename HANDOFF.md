@@ -586,3 +586,11 @@
 - Live boot VERIFIED: server `/api/health` 200 `healthy` (PID 31632, stopped after); preview 200 on fresh `:4767` (PID 13552, stopped after), HTML title `client` + bundle `index-BZ88h1uy.js` + `#root` present. Both ports confirmed free after stop.
 - Edge CDP DOM audit BLOCKED: `127.0.0.1:9222/json/list` denied by loopback-egress policy in headless run (no approval available); prior 49/21/1 zero-error baselines carried as history, not re-claimed. Muse.ai sweep NOT run (needs 2-model unanimous pass). No steering taken.
 - Owner calls unchanged: dead vision model ID, `ingestedAssets` queue, tray `lsof` gap, version bump, dependabot merge.
+
+## Cycle Log - 2026-12-22 (/loop Section-4 dual-agent E2E attempt + Tier-1 gap fixes, Muse Code)
+- Fresh boot VERIFIED: server `/api/health` 200 `healthy` (new code, PID 120076, stopped after) + preview 200 on fresh `:4768` (PID 86276, stopped after); preview HTML title `client` + bundle `index-BZ88h1uy.js` + `#root`. Ports confirmed free after stop.
+- Edge CDP audit BLOCKED (concrete denial, do-not-retry): node probe to `127.0.0.1:9222/json/list` refused in headless run — `Loopback CDP target listing is unexplained_egress with no authorization-capable evidence`. Prior 49/21/1 zero-error baselines carried as history, not re-claimed. Needs Robert to allow the route or run the audit interactively.
+- Muse.ai internal-browser sweep NOT run (ladder: external send needs unanimous 2-model pass; not available). Cross-verification pending both legs. No steering taken.
+- FIXED Tray Windows gap (TODO P2 closed): `tray_app.py:55-95` netstat fallback; live-verified PIDs `:3001 → [85844]`, `:4768 → [86276]`, empty → `[]`, restart re-found `[120076]`; `py_compile` clean.
+- Vision fallback hardened (no blind ID swap): `server/index.js:58-63` vision model now honors `OPENROUTER_VISION_MODEL` (same dead default until Robert names a replacement); mocha 7 passing, oxlint clean, new-code server booted healthy. Dead-ID replacement itself stays an owner call (no verified live ID in tree).
+- Remaining owner calls: dead vision model ID value, `ingestedAssets` queue, version bump, dependabot merge.

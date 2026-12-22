@@ -55,11 +55,13 @@ app.post("/api/chat", async (req, res) => {
       apiKey: resolvedApiKey,
     });
 
-    // Default model is env-overridable; falls back to the vision-capable Llama ID
-    // already documented in MEMORY.md for multimodal chat (no hardcoded dead ID).
+    // Default models are env-overridable; the hardcoded vision fallback below is
+    // a known-dead ID on OpenRouter (404, no provider) kept until Robert names
+    // a replacement — set OPENROUTER_VISION_MODEL to route around it.
     const textModel = process.env.OPENROUTER_CHAT_MODEL || "meta-llama/llama-3.2-11b-vision-instruct";
+    const visionModel = process.env.OPENROUTER_VISION_MODEL || "meta-llama/llama-3.2-11b-vision-instruct";
     const wantsVision = userMessages.some((m) => Array.isArray(m.content));
-    const model = wantsVision ? "meta-llama/llama-3.2-11b-vision-instruct" : textModel;
+    const model = wantsVision ? visionModel : textModel;
 
     const response = await openai.chat.completions.create({
       model,

@@ -54,12 +54,42 @@ def is_port_open(port: int) -> bool:
 
 def get_pids_on_port(port: int):
     """Find process IDs listening on a specific port."""
+    # Unix fast path: lsof (absent on Windows, handled below).
     try:
         out = subprocess.check_output(["lsof", "-t", f"-i:{port}"], stderr=subprocess.DEVNULL)
         pids = [int(p.strip()) for p in out.decode().split() if p.strip()]
-        return pids
+        if pids:
+            return pids
+    except FileNotFoundError:
+        pass  # lsof not installed (Windows): fall through to netstat.
     except Exception:
         return []
+    # Windows fallback: parse `netstat -ano` LISTENING lines for :port.
+    # Keeps kill_port/stop_all working where lsof can never exist.
+    if os.name == "nt":
+        try:
+            out = subprocess.check_output(["netstat", "-ano"], stderr=subprocess.DEVNULL).decode(errors="replace")
+            pids = []
+            for line in out.splitlines():
+                parts = line.split()
+                if len(parts) < 5 or parts[0] not in ("TCP", "UDP"):
+                    continue
+                local = parts[1]
+                state_or_pid = parts[3] if parts[0] == "TCP" else parts[3]
+                if parts[0] == "TCP" and state_or_pid != "LISTENING":
+                    continue
+                host_port = local.rsplit(":", 1)
+                if len(host_port) == 2 and host_port[1] == str(port):
+                    try:
+                        pid = int(parts[-1])
+                    except ValueError:
+                        continue
+                    if pid > 0 and pid not in pids:
+                        pids.append(pid)
+            return pids
+        except Exception:
+            return []
+    return []
 
 def kill_port(port: int):
     """Kill processes occupying a port."""
